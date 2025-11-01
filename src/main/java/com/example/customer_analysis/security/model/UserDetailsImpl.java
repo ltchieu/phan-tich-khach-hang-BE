@@ -17,11 +17,8 @@ public class UserDetailsImpl implements UserDetails {
     @Getter
     private final Integer id;
 
-    private final String phoneNumber;
+    private final String email;
     private final String password;
-
-    @Getter
-    private final String role;
 
     private final Collection<? extends GrantedAuthority> authorities;
 
@@ -36,9 +33,8 @@ public class UserDetailsImpl implements UserDetails {
 
         return new UserDetailsImpl(
                 user.getUserId(),
-                user.getPhoneNumber(),
+                user.getEmail(),
                 user.getPasswordHash(),
-                roleName,
                 Collections.singletonList(authority),
                 true
         );
@@ -51,7 +47,7 @@ public class UserDetailsImpl implements UserDetails {
 
     @Override
     public String getUsername() {
-        return phoneNumber;
+        return email;
     }
 
     @Override

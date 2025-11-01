@@ -22,9 +22,9 @@ public class UserDetailsServiceImpl implements UserDetailsService {
     // transactional read-only
     @Override
     @Transactional
-    public UserDetails loadUserByUsername(String identifier) throws UsernameNotFoundException {
+    public UserDetails loadUserByUsername(String email) throws UsernameNotFoundException {
 
-        User user = userRepository.findByEmail(identifier)
+        User user = userRepository.findByEmail(email)
                 .orElseThrow(() -> new UsernameNotFoundException("User not found" ));
 
         return UserDetailsImpl.build(user);

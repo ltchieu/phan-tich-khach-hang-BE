@@ -1,13 +1,15 @@
 package com.example.customer_analysis.entity;
 
 import jakarta.persistence.*;
-import lombok.Data;
+import lombok.Getter;
+import lombok.Setter;
 
 import java.time.LocalDateTime;
 
 @Entity
 @Table(name = "Segments")
-@Data
+@Getter
+@Setter
 public class Segment {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)

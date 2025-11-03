@@ -32,9 +32,6 @@ public class ReportGenerationService {
     @Autowired
     private MLConfig mlConfig;
 
-    /**
-     * [7] Generate PDF report
-     */
     public ReportResponse generatePDFReport(String reportType) {
         try {
             String reportId = UUID.randomUUID().toString();
@@ -93,7 +90,7 @@ public class ReportGenerationService {
             return ReportResponse.builder()
                     .reportId(reportId)
                     .reportType("PDF")
-                    .downloadUrl("/api/reports/" + reportId)
+                    .downloadUrl("/reports/" + reportId)
                     .content(baos.toByteArray())
                     .message("Report generated successfully")
                     .build();

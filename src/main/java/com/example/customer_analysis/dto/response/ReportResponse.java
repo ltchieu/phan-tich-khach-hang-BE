@@ -10,6 +10,4 @@ public class ReportResponse {
     private String downloadUrl;
     private byte[] content; // For PDF
     private String message;
-
-
 }

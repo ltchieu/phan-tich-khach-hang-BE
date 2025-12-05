@@ -16,8 +16,12 @@ public class Customer {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Integer id;
 
+    @Column(columnDefinition = "NVARCHAR(255)")
     private String education;
+
+    @Column(columnDefinition = "NVARCHAR(255)")
     private String maritalStatus;
+
     private Double income;
     private Double mntWines;
     private Double mntFruits;
@@ -34,5 +38,9 @@ public class Customer {
     private Integer acceptedCmp4;
     private Integer acceptedCmp5;
     private Integer segment; // Cluster assignment
+
+    @Column(columnDefinition = "NVARCHAR(255)")
+    private String fileName; // Source file name for tracking multiple datasets
+
     private LocalDateTime createdAt;
 }

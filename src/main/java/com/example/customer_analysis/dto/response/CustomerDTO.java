@@ -28,6 +28,7 @@ public class CustomerDTO {
     private Integer acceptedCmp4;
     private Integer acceptedCmp5;
     private Integer segment;
+    private String fileName;
     private Double totalSpending;
     private Integer totalCampaignAccepted;
 

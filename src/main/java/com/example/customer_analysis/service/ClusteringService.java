@@ -22,6 +22,7 @@ import java.io.IOException;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -35,45 +36,67 @@ public class ClusteringService {
     @Autowired
     private SegmentRepository segmentRepository;
 
-    private static final int NUM_CLUSTERS = 4;
     private static final int MAX_ITERATIONS = 100;
 
-    public ClusterResponseDTO performClustering(String parquetPath) throws IOException {
+    public ClusterResponseDTO performClustering(String parquetPath, int numClusters) throws IOException {
         long startTime = System.currentTimeMillis();
+
+        // Extract file name from path
+        String fileName = extractFileName(parquetPath);
+        log.info("Bắt đầu phân cụm cho file: {}", fileName);
 
         // 1. Load data from Parquet
         List<Customer> customers = loadFromParquet(parquetPath);
 
-        // 2. Prepare features for clustering
+        // 2. Set fileName for all customers
+        customers.forEach(customer -> customer.setFileName(fileName));
+
+        // 3. Prepare features for clustering
         double[][] features = prepareFeatures(customers);
 
-        // 3. Apply KMeans using Smile
-        CentroidClustering<double[], double[]> kmeans = KMeans.fit(features, NUM_CLUSTERS, MAX_ITERATIONS);
+        // 4. Apply KMeans using Smile
+        CentroidClustering<double[], double[]> kmeans = KMeans.fit(features, numClusters, MAX_ITERATIONS);
 
-        // 4. Assign cluster labels to customers
+        // 5. Assign cluster labels to customers
         for (int i = 0; i < customers.size(); i++) {
             int clusterLabel = kmeans.predict(features[i]); // Use predict() method
             customers.get(i).setSegment(clusterLabel);
         }
 
-        // 5. Save customers with segment info
+        // 6. Save customers with segment info
         customerRepository.saveAll(customers);
 
-        // 6. Calculate and save segment statistics
-        List<SegmentDTO> segments = calculateSegmentStatistics(customers);
+        // 7. Calculate and save segment statistics
+        List<SegmentDTO> segments = calculateSegmentStatistics(customers, fileName);
 
         long processingTime = System.currentTimeMillis() - startTime;
 
-        log.info("Clustering completed in {}ms. {} customers assigned to {} segments",
-                processingTime, customers.size(), NUM_CLUSTERS);
+        log.info("Phân cụm hoàn tất trong {}ms. {} khách hàng từ '{}' được phân vào {} phân khúc",
+                processingTime, customers.size(), fileName, numClusters);
 
         return ClusterResponseDTO.builder()
-                .message("Clustering completed successfully")
-                .numClusters(NUM_CLUSTERS)
+                .message("Phân cụm hoàn tất thành công cho file: " + fileName)
+                .numClusters(numClusters)
                 .totalCustomers(customers.size())
                 .segments(segments)
                 .processingTimeMs(processingTime)
                 .build();
+    }
+
+    private String extractFileName(String path) {
+        // Extract filename from full path
+        String fileName = path;
+        if (fileName.contains("/")) {
+            fileName = fileName.substring(fileName.lastIndexOf("/") + 1);
+        }
+        if (fileName.contains("\\")) {
+            fileName = fileName.substring(fileName.lastIndexOf("\\") + 1);
+        }
+        // Remove extension
+        if (fileName.contains(".")) {
+            fileName = fileName.substring(0, fileName.lastIndexOf("."));
+        }
+        return fileName;
     }
 
     private List<Customer> loadFromParquet(String parquetPath) throws IOException {
@@ -177,7 +200,7 @@ public class ClusteringService {
                 (c.getAcceptedCmp5() != null ? c.getAcceptedCmp5() : 0);
     }
 
-    private List<SegmentDTO> calculateSegmentStatistics(List<Customer> customers) {
+    private List<SegmentDTO> calculateSegmentStatistics(List<Customer> customers, String fileName) {
         Map<Integer, List<Customer>> segmentMap = customers.stream()
                 .collect(Collectors.groupingBy(Customer::getSegment));
 
@@ -189,8 +212,9 @@ public class ClusteringService {
 
             Segment segment = new Segment();
             segment.setSegmentId(segmentId);
-            segment.setSegmentName("Segment " + segmentId);
+            segment.setSegmentName("Phân khúc " + segmentId);
             segment.setCustomerCount((long) segmentCustomers.size());
+            segment.setFileName(fileName);
 
             // Calculate averages
             segment.setAvgIncome(segmentCustomers.stream()
@@ -239,32 +263,41 @@ public class ClusteringService {
     private String generateSegmentDescription(Segment segment) {
         StringBuilder desc = new StringBuilder();
 
-        if (segment.getAvgIncome() > 75000) {
-            desc.append("High-income customers");
-        } else if (segment.getAvgIncome() > 40000) {
-            desc.append("Mid-income customers");
+        if (segment.getAvgIncome() > 175000) {
+            desc.append("Khách hàng thu nhập cao");
+        } else if (segment.getAvgIncome() > 76000) {
+            desc.append("Khách hàng thu nhập trung bình");
         } else {
-            desc.append("Budget-conscious customers");
+            desc.append("Khách hàng tiết kiệm chi phí");
         }
 
-        if (segment.getAvgSpending() > 1000) {
-            desc.append(", high spenders");
+        if (segment.getAvgSpending() > 2000) {
+            desc.append(", chi tiêu nhiều");
         } else {
-            desc.append(", moderate spenders");
+            desc.append(", chi tiêu vừa phải");
         }
 
         if (segment.getResponseRate() > 15) {
-            desc.append(", highly responsive to campaigns");
+            desc.append(", phản hồi tích cực với chiến dịch");
         } else if (segment.getResponseRate() > 8) {
-            desc.append(", moderately responsive to campaigns");
+            desc.append(", phản hồi vừa phải với chiến dịch");
         } else {
-            desc.append(", low campaign engagement");
+            desc.append(", tương tác chiến dịch thấp");
         }
 
         return desc.toString();
     }
 
     private SegmentDTO convertToSegmentDTO(Segment segment) {
+        // Build characteristics map with additional segment stats
+        Map<String, Object> characteristics = new HashMap<>();
+        characteristics.put("avgIncome", segment.getAvgIncome());
+        characteristics.put("avgSpending", segment.getAvgSpending());
+        characteristics.put("avgMntWines", segment.getAvgMntWines());
+        characteristics.put("avgNumWebPurchases", segment.getAvgNumWebPurchases());
+        characteristics.put("responseRate", segment.getResponseRate());
+        characteristics.put("customerCount", segment.getCustomerCount());
+
         return SegmentDTO.builder()
                 .segmentId(segment.getSegmentId())
                 .segmentName(segment.getSegmentName())
@@ -275,12 +308,35 @@ public class ClusteringService {
                 .avgMntWines(segment.getAvgMntWines())
                 .avgNumWebPurchases(segment.getAvgNumWebPurchases())
                 .responseRate(segment.getResponseRate())
+                .fileName(segment.getFileName())
+                .characteristics(characteristics)
                 .build();
     }
 
     private String getFieldAsString(GenericRecord record, String field) {
         Object value = record.get(field);
-        return value != null ? value.toString() : null;
+        if (value == null) return null;
+
+        // Handle Avro Utf8 objects
+        if (value instanceof org.apache.avro.util.Utf8) {
+            return value.toString();
+        }
+
+        // Handle ByteBuffer (common in Avro/Parquet)
+        if (value instanceof java.nio.ByteBuffer) {
+            java.nio.ByteBuffer buffer = (java.nio.ByteBuffer) value;
+            byte[] bytes = new byte[buffer.remaining()];
+            buffer.get(bytes);
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        }
+
+        // Handle CharSequence
+        if (value instanceof CharSequence) {
+            return value.toString();
+        }
+
+        // Default to string conversion
+        return value.toString();
     }
 
     private Double getFieldAsDouble(GenericRecord record, String field) {
@@ -290,7 +346,7 @@ public class ClusteringService {
         try {
             return Double.parseDouble(value.toString());
         } catch (NumberFormatException e) {
-            log.warn("Failed to parse double from field {}: {}", field, value);
+            log.warn("Không thể chuyển đổi double từ trường {}: {}", field, value);
             return null;
         }
     }
@@ -302,7 +358,7 @@ public class ClusteringService {
         try {
             return Integer.parseInt(value.toString());
         } catch (NumberFormatException e) {
-            log.warn("Failed to parse integer from field {}: {}", field, value);
+            log.warn("Không thể chuyển đổi integer từ trường {}: {}", field, value);
             return null;
         }
     }

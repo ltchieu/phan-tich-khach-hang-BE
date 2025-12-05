@@ -17,6 +17,9 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import smile.classification.RandomForest;
+import smile.data.DataFrame;
+import smile.data.formula.Formula;
 
 import java.io.*;
 import java.time.LocalDateTime;
@@ -48,11 +51,11 @@ public class PredictionModelService {
         long startTime = System.currentTimeMillis();
 
         try {
-            log.info("=== Step 1: Retrieve data from database ===");
+            log.info("=== Bước 1: Lấy dữ liệu từ database ===");
             List<Customer> customers = customerRepository.findAll();
 
             if (customers.isEmpty()) {
-                throw new IllegalStateException("No customer data found in database.");
+                throw new IllegalStateException("Không tìm thấy dữ liệu khách hàng trong database.");
             }
 
             // Filter customers that already have segments assigned
@@ -61,43 +64,86 @@ public class PredictionModelService {
                     .toList();
 
             if (labeledCustomers.isEmpty()) {
-                throw new IllegalStateException("No customers with assigned segments found. Please run clustering first.");
+                throw new IllegalStateException("Không có khách hàng nào được phân khúc. Vui lòng chạy phân cụm trước.");
             }
 
-            log.info("Found {} customers with assigned segments", labeledCustomers.size());
+            log.info("Tìm thấy {} khách hàng đã được phân khúc", labeledCustomers.size());
 
-            log.info("=== Step 2: Preprocess data ===");
+            log.info("=== Bước 2: Tiền xử lý dữ liệu ===");
             List<String> features = request.getFeatures() != null && !request.getFeatures().isEmpty()
                     ? request.getFeatures()
                     : getDefaultFeatures();
 
-            // Group customers by segment
-            Map<Integer, List<Customer>> segmentGroups = new HashMap<>();
-            for (Customer customer : labeledCustomers) {
-                segmentGroups.computeIfAbsent(customer.getSegment(), k -> new ArrayList<>()).add(customer);
-            }
-
-            int numSegments = segmentGroups.size();
-            log.info("Found {} segments", numSegments);
-
-            log.info("=== Step 3: Calculate segment centroids ===");
-            Map<Integer, double[]> centroids = new HashMap<>();
+            // Calculate normalization parameters
             Map<String, MinMaxValues> normalizationParams = calculateNormalizationParams(labeledCustomers, features);
 
-            for (Map.Entry<Integer, List<Customer>> entry : segmentGroups.entrySet()) {
-                Integer segmentId = entry.getKey();
-                List<Customer> segmentCustomers = entry.getValue();
+            // Prepare training data
+            int numSamples = labeledCustomers.size();
+            int numFeatures = features.size();
+            double[][] X = new double[numSamples][numFeatures];
+            int[] y = new int[numSamples];
 
-                double[] centroid = calculateCentroid(segmentCustomers, features, normalizationParams);
-                centroids.put(segmentId, centroid);
+            for (int i = 0; i < numSamples; i++) {
+                Customer customer = labeledCustomers.get(i);
+                y[i] = customer.getSegment();
 
-                log.info("Segment {} centroid calculated from {} customers", segmentId, segmentCustomers.size());
+                for (int j = 0; j < numFeatures; j++) {
+                    String feature = features.get(j);
+                    double value = extractFeatureValue(customer, feature);
+                    MinMaxValues minMax = normalizationParams.get(feature);
+                    X[i][j] = normalize(value, minMax.min, minMax.max);
+                }
             }
 
-            log.info("=== Step 4: Save model ===");
+            // Count segments
+            Set<Integer> uniqueSegments = new HashSet<>();
+            for (int label : y) {
+                uniqueSegments.add(label);
+            }
+            int numSegments = uniqueSegments.size();
+            log.info("Tìm thấy {} phân khúc", numSegments);
+
+            log.info("=== Bước 3: Huấn luyện mô hình Random Forest ===");
+
+            // Train Random Forest with optimized parameters
+            int ntrees = 100;  // Number of trees
+
+            // Create Formula for classification
+            Formula formula = Formula.lhs("segment");
+
+            // Create DataFrame with features and labels
+            String[] featureNames = features.toArray(new String[0]);
+            DataFrame data = DataFrame.of(X, featureNames);
+
+            // Add target column
+            int[][] targetArray = new int[numSamples][1];
+            for (int i = 0; i < numSamples; i++) {
+                targetArray[i][0] = y[i];
+            }
+            DataFrame targetDf = DataFrame.of(targetArray, "segment");
+            DataFrame fullData = data.merge(targetDf);
+
+            // Train Random Forest
+            RandomForest model = RandomForest.fit(formula, fullData);
+
+            log.info("Random Forest trained: {} trees", ntrees);
+
+            // Calculate training accuracy
+            int correct = 0;
+            for (int i = 0; i < numSamples; i++) {
+                var row = fullData.get(i);
+                int predicted = model.predict(row);
+                if (predicted == y[i]) {
+                    correct++;
+                }
+            }
+            double accuracy = (correct * 100.0) / numSamples;
+            log.info("Training accuracy: {}%", String.format("%.2f", accuracy));
+
+            log.info("=== Bước 4: Lưu mô hình ===");
             String modelId = UUID.randomUUID().toString();
             PredictionModelData modelData = new PredictionModelData();
-            modelData.centroids = centroids;
+            modelData.randomForest = model;
             modelData.features = features;
             modelData.normalizationParams = normalizationParams;
             modelData.numSegments = numSegments;
@@ -109,8 +155,8 @@ public class PredictionModelService {
             mlModel.setModelId(modelId);
             mlModel.setModelName(request.getModelName() != null
                     ? request.getModelName()
-                    : "PredictionModel_" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")));
-            mlModel.setModelType("PREDICTION");
+                    : "RandomForest_" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")));
+            mlModel.setModelType("RANDOM_FOREST");
             mlModel.setModelPath(modelPath);
             mlModel.setTrainingDataSize(labeledCustomers.size());
             mlModel.setFeatures(objectMapper.writeValueAsString(features));
@@ -127,34 +173,33 @@ public class PredictionModelService {
 
             mlModelRepository.save(mlModel);
 
-            log.info("✅ Prediction model training completed in {}ms", mlModel.getTrainingTimeMs());
+            log.info("✅ Huấn luyện mô hình Random Forest hoàn tất trong {}ms", mlModel.getTrainingTimeMs());
 
             return TrainPredictionModelResponse.builder()
                     .modelId(modelId)
                     .modelName(mlModel.getModelName())
                     .trainingDataSize(labeledCustomers.size())
                     .numSegments(numSegments)
-                    .accuracy(95.0) // Placeholder - you can calculate actual accuracy
+                    .accuracy(accuracy)
                     .modelPath(modelPath)
                     .trainedAt(mlModel.getTrainedAt())
                     .trainingTimeMs(mlModel.getTrainingTimeMs())
                     .build();
 
         } catch (Exception e) {
-            log.error("Error training prediction model", e);
-            throw new RuntimeException("Failed to train prediction model: " + e.getMessage(), e);
+            log.error("Lỗi khi huấn luyện mô hình dự đoán", e);
+            throw new RuntimeException("Không thể huấn luyện mô hình dự đoán: " + e.getMessage(), e);
         }
     }
 
     public PredictionResponse predictSegment(PredictionRequest request) {
         try {
-            log.info("=== Making prediction for new customer ===");
+            log.info("=== Đang dự đoán phân khúc cho khách hàng mới ===");
 
             // Load active model
             MLModel mlModel = mlModelRepository.findFirstByIsActiveTrueOrderByTrainedAtDesc()
-                    .orElseThrow(() -> new IllegalStateException("No active model found. Please train a model first."));
+                    .orElseThrow(() -> new IllegalStateException("Không tìm thấy mô hình đang hoạt động. Vui lòng huấn luyện mô hình trước."));
 
-            // Lấy ID từ model vừa tải
             String modelId = mlModel.getModelId();
 
             // Load model data
@@ -163,33 +208,46 @@ public class PredictionModelService {
             // Extract features from request
             double[] inputFeatures = extractFeatures(request, modelData.features, modelData.normalizationParams);
 
-            // Find nearest centroid
-            int predictedSegment = -1;
-            double minDistance = Double.MAX_VALUE;
-            Map<Integer, Double> distances = new HashMap<>();
+            // Create DataFrame from input features for prediction
+            double[][] inputMatrix = new double[1][inputFeatures.length];
+            inputMatrix[0] = inputFeatures;
+            DataFrame inputDf = DataFrame.of(inputMatrix, modelData.features.toArray(new String[0]));
+            var inputRow = inputDf.get(0);
 
-            for (Map.Entry<Integer, double[]> entry : modelData.centroids.entrySet()) {
-                Integer segmentId = entry.getKey();
-                double[] centroid = entry.getValue();
-                double distance = euclideanDistance(inputFeatures, centroid);
-                distances.put(segmentId, distance);
+            // Predict using Random Forest
+            int predictedSegment = modelData.randomForest.predict(inputRow);
 
-                if (distance < minDistance) {
-                    minDistance = distance;
-                    predictedSegment = segmentId;
+            // Get posterior probabilities (tree voting distribution)
+            int[] votes = new int[modelData.numSegments + 1]; // +1 to accommodate all segment IDs
+            var trees = modelData.randomForest.trees();
+            int ntrees = trees.length;
+
+            for (var tree : trees) {
+                int vote = tree.predict(inputRow);
+                if (vote >= 0 && vote < votes.length) {
+                    votes[vote]++;
                 }
             }
 
-            // Calculate confidence (inverse of distance)
-            double confidence = 1.0 / (1.0 + minDistance);
+            // Calculate confidence as percentage of trees agreeing with prediction
+            double confidence = (double) votes[predictedSegment] / ntrees;
 
-            // Calculate probabilities
-            Map<String, Object> probabilities = calculateProbabilities(distances);
+            // Calculate probabilities for all segments
+            Map<String, Object> probabilities = new HashMap<>();
+            Map<Integer, Double> segmentProbabilities = new HashMap<>();
+
+            for (int i = 0; i < votes.length; i++) {
+                if (votes[i] > 0) {
+                    segmentProbabilities.put(i, (double) votes[i] / ntrees);
+                }
+            }
+            probabilities.put("segments", segmentProbabilities);
+            probabilities.put("votes", votes);
 
             // Get segment information
             Optional<Segment> segmentOpt = segmentRepository.findBySegmentId(predictedSegment);
-            String segmentName = "Segment " + predictedSegment;
-            String segmentDescription = "Customer segment " + predictedSegment;
+            String segmentName = "Phân khúc " + predictedSegment;
+            String segmentDescription = "Phân khúc khách hàng " + predictedSegment;
             String recommendation = generateRecommendation(predictedSegment, segmentOpt.orElse(null));
 
             if (segmentOpt.isPresent()) {
@@ -198,8 +256,11 @@ public class PredictionModelService {
                 segmentDescription = segment.getDescription();
             }
 
-            // Calculate feature importance
-            Map<String, Double> featureImportance = calculateFeatureImportance(inputFeatures, modelData.features);
+            // Calculate feature importance from Random Forest
+            Map<String, Double> featureImportance = calculateFeatureImportanceFromRF(
+                    modelData.randomForest,
+                    modelData.features
+            );
 
             // Save prediction to database
             String predictionId = UUID.randomUUID().toString();
@@ -214,7 +275,7 @@ public class PredictionModelService {
 
             predictionRepository.save(prediction);
 
-            log.info("✅ Prediction completed: segment={}, confidence={:.2f}", predictedSegment, confidence);
+            log.info("✅ Dự đoán hoàn tất: phân khúc={}, độ tin cậy={}%", predictedSegment, String.format("%.2f", confidence * 100));
 
             return PredictionResponse.builder()
                     .predictionId(predictionId)
@@ -229,8 +290,8 @@ public class PredictionModelService {
                     .build();
 
         } catch (Exception e) {
-            log.error("Error making prediction", e);
-            throw new RuntimeException("Failed to make prediction: " + e.getMessage(), e);
+            log.error("Lỗi khi thực hiện dự đoán", e);
+            throw new RuntimeException("Không thể thực hiện dự đoán: " + e.getMessage(), e);
         }
     }
 
@@ -255,25 +316,40 @@ public class PredictionModelService {
         return params;
     }
 
-    private double[] calculateCentroid(List<Customer> customers, List<String> features,
-                                       Map<String, MinMaxValues> normalizationParams) {
-        double[] centroid = new double[features.size()];
+    private Map<String, Double> calculateFeatureImportanceFromRF(RandomForest model, List<String> featureNames) {
+        Map<String, Double> importance = new HashMap<>();
 
-        for (int i = 0; i < features.size(); i++) {
-            String feature = features.get(i);
-            MinMaxValues minMax = normalizationParams.get(feature);
+        try {
+            double[] importanceArray = model.importance();
 
-            double sum = 0.0;
-            for (Customer customer : customers) {
-                double value = extractFeatureValue(customer, feature);
-                double normalized = normalize(value, minMax.min, minMax.max);
-                sum += normalized;
+            if (importanceArray != null && importanceArray.length == featureNames.size()) {
+                // Normalize importance scores to sum to 1.0
+                double total = 0.0;
+                for (double imp : importanceArray) {
+                    total += imp;
+                }
+
+                for (int i = 0; i < featureNames.size(); i++) {
+                    double normalizedImp = total > 0 ? importanceArray[i] / total : 1.0 / featureNames.size();
+                    importance.put(featureNames.get(i), normalizedImp);
+                }
+            } else {
+                // Fallback: equal importance
+                double equalImp = 1.0 / featureNames.size();
+                for (String feature : featureNames) {
+                    importance.put(feature, equalImp);
+                }
             }
-
-            centroid[i] = sum / customers.size();
+        } catch (Exception e) {
+            log.warn("Không thể tính toán feature importance từ Random Forest, sử dụng giá trị mặc định", e);
+            // Fallback: equal importance
+            double equalImp = 1.0 / featureNames.size();
+            for (String feature : featureNames) {
+                importance.put(feature, equalImp);
+            }
         }
 
-        return centroid;
+        return importance;
     }
 
     private double[] extractFeatures(PredictionRequest request, List<String> features,
@@ -334,65 +410,22 @@ public class PredictionModelService {
         return (value - min) / (max - min);
     }
 
-    private double euclideanDistance(double[] a, double[] b) {
-        double sum = 0.0;
-        for (int i = 0; i < a.length; i++) {
-            double diff = a[i] - b[i];
-            sum += diff * diff;
-        }
-        return Math.sqrt(sum);
-    }
 
-    private Map<String, Object> calculateProbabilities(Map<Integer, Double> distances) {
-        Map<String, Object> result = new HashMap<>();
-        Map<Integer, Double> probabilities = new HashMap<>();
 
-        double totalInverseDistance = 0.0;
-        for (double distance : distances.values()) {
-            totalInverseDistance += 1.0 / (1.0 + distance);
-        }
-
-        for (Map.Entry<Integer, Double> entry : distances.entrySet()) {
-            double prob = (1.0 / (1.0 + entry.getValue())) / totalInverseDistance;
-            probabilities.put(entry.getKey(), prob);
-        }
-
-        result.put("segments", probabilities);
-        result.put("distances", distances);
-
-        return result;
-    }
-
-    private Map<String, Double> calculateFeatureImportance(double[] features, List<String> featureNames) {
-        Map<String, Double> importance = new HashMap<>();
-
-        double total = 0.0;
-        for (double feature : features) {
-            total += Math.abs(feature);
-        }
-
-        for (int i = 0; i < featureNames.size(); i++) {
-            double imp = total > 0 ? Math.abs(features[i]) / total : 1.0 / featureNames.size();
-            importance.put(featureNames.get(i), imp);
-        }
-
-        return importance;
-    }
-
-    private String generateRecommendation(int segment, Segment segmentEntity) {
+    private String generateRecommendation(int segmentId, Segment segmentEntity) {
         if (segmentEntity != null) {
             if (segmentEntity.getAvgIncome() > 75000 && segmentEntity.getAvgSpending() > 1000) {
-                return "High-value customer: Offer premium products and exclusive loyalty rewards.";
+                return "Khách hàng có giá trị cao: Cung cấp sản phẩm cao cấp và phần thưởng khách hàng thân thiết độc quyền.";
             } else if (segmentEntity.getResponseRate() > 15) {
-                return "Highly responsive customer: Increase campaign frequency with personalized offers.";
+                return "Khách hàng có tương tác cao: Tăng tần suất chiến dịch với các ưu đãi được cá nhân hóa.";
             } else if (segmentEntity.getResponseRate() < 5) {
-                return "Low engagement customer: Re-engage with special introductory offers and surveys.";
+                return "Khách hàng tương tác thấp: Tái kích hoạt với các ưu đãi giới thiệu đặc biệt và khảo sát.";
             } else if (segmentEntity.getAvgSpending() < 200) {
-                return "Price-sensitive customer: Focus on discounts and value-for-money offers.";
+                return "Khách hàng nhạy cảm về giá: Tập trung vào giảm giá và các ưu đãi đáng giá.";
             }
         }
 
-        return "Continue regular marketing campaigns and monitor engagement.";
+        return "Phân khúc " + segmentId + ": Tiếp tục các chiến dịch marketing thường xuyên và theo dõi mức độ tương tác.";
     }
 
     private double getTotalCampaigns(Customer c) {
@@ -445,7 +478,10 @@ public class PredictionModelService {
     private String saveModel(PredictionModelData modelData, String modelId) {
         try {
             String modelDir = mlConfig.getModelDir();
-            new File(modelDir).mkdirs();
+            File dir = new File(modelDir);
+            if (!dir.exists() && !dir.mkdirs()) {
+                throw new IOException("Không thể tạo thư mục model: " + modelDir);
+            }
 
             String modelPath = modelDir + modelId + ".model";
 
@@ -473,14 +509,16 @@ public class PredictionModelService {
 
 
     private static class PredictionModelData implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
-        Map<Integer, double[]> centroids;
+        RandomForest randomForest;
         List<String> features;
         Map<String, MinMaxValues> normalizationParams;
         int numSegments;
     }
 
     private static class MinMaxValues implements Serializable {
+        @Serial
         private static final long serialVersionUID = 1L;
         double min;
         double max;

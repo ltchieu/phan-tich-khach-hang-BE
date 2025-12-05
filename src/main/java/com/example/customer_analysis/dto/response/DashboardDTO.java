@@ -7,6 +7,7 @@ import java.util.Map;
 
 @Data
 public class DashboardDTO {
+    private String fileName; // Source file name for the dashboard data
     private Long totalCustomers;
     private Double avgSpending;
     private Double marketingResponseRate;

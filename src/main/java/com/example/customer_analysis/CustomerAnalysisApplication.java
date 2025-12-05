@@ -8,7 +8,7 @@ public class CustomerAnalysisApplication {
 
 	public static void main(String[] args) {
 		// Fix Hadoop configuration for Windows
-		System.setProperty("hadoop.home.dir", System.getProperty("user.dir"));
+		System.setProperty("hadoop.home.dir", "C:/hadoop");
 		
 		SpringApplication.run(CustomerAnalysisApplication.class, args);
 	}

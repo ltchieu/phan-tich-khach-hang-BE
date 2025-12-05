@@ -19,6 +19,7 @@ public class SegmentDTO {
     private Double avgMntWines;
     private Integer avgNumWebPurchases;
     private Double responseRate;
+    private String fileName;
     private Map<String, Object> characteristics; // Additional segment stats
 
     public SegmentDTO() {
